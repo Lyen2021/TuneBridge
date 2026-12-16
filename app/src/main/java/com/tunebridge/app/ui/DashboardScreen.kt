@@ -1,5 +1,7 @@
 package com.tunebridge.app.ui
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -18,26 +20,29 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Refresh
@@ -50,15 +55,18 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,7 +74,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -94,6 +105,8 @@ fun DashboardScreen(
     uiState: DashboardUiState,
     runtimeState: MigrationRuntimeState,
     tracks: List<MigrationTrackEntity>,
+    openShareLinkRequest: Boolean = false,
+    onShareLinkRequestConsumed: () -> Unit = {},
     onSelectDirection: (MigrationDirection) -> Unit,
     onLoginQq: () -> Unit,
     onLoginApple: () -> Unit,
@@ -106,6 +119,8 @@ fun DashboardScreen(
     onToggleCreatePlaylist: (Boolean) -> Unit,
     onStartMigration: () -> Unit,
     onStopMigration: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+    onDismissNotificationHint: () -> Unit,
     onOpenReview: () -> Unit,
     onRetryFailed: () -> Unit,
     onClearCredentials: () -> Unit,
@@ -113,8 +128,18 @@ fun DashboardScreen(
     onDismissBanner: () -> Unit
 ) {
     val colors = LocalIosColors.current
-    var showLinkDialog by remember { mutableStateOf(false) }
-    var shareLinkInput by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    var showLinkDialog by rememberSaveable { mutableStateOf(false) }
+    var shareLinkInput by rememberSaveable { mutableStateOf("") }
+    var clipboardTip by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(openShareLinkRequest) {
+        if (openShareLinkRequest) {
+            clipboardTip = null
+            showLinkDialog = true
+            onShareLinkRequestConsumed()
+        }
+    }
 
     val isQqToApple = uiState.direction == MigrationDirection.QQ_TO_APPLE
 
@@ -155,8 +180,7 @@ fun DashboardScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
+                .safeDrawingPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
         ) {
@@ -170,7 +194,7 @@ fun DashboardScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "TuneBridge",
                         fontSize = 32.sp,
@@ -188,6 +212,8 @@ fun DashboardScreen(
                         color = colors.labelSecondary
                     )
                 }
+
+                Spacer(Modifier.width(8.dp))
 
                 Box(
                     modifier = Modifier
@@ -290,37 +316,42 @@ fun DashboardScreen(
 
             Spacer(Modifier.height(18.dp))
 
-            // 第二组：加载源歌单（按当前方向动态切换）
+            // 第二组：加载源歌单（按当前方向动态切换，每个入口加载态独立隔离）
             IosSectionHeader(if (isQqToApple) "加载 QQ 音乐源歌单" else "加载 Apple Music 源歌单")
             IosGlassCard {
                 if (isQqToApple) {
                     IosActionRow(
                         icon = Icons.Default.CloudDownload,
                         iconBg = colors.systemBlue,
-                        title = if (uiState.isFetchingSource) "正在拉取歌单..." else "一键拉取「我喜欢」",
+                        title = if (uiState.isFetchingQqLiked) "正在拉取「我喜欢」..." else "一键拉取「我喜欢」",
                         subtitle = "自动读取 QQ 音乐私密或公开列表",
-                        enabled = uiState.qqLoggedIn && !uiState.isFetchingSource && !runtimeState.isRunning,
-                        isLoading = uiState.isFetchingSource,
+                        enabled = uiState.qqLoggedIn && !uiState.isFetchingQqLiked && !runtimeState.isRunning,
+                        isLoading = uiState.isFetchingQqLiked,
                         onClick = onFetchQqLiked
                     )
                     IosDivider(startIndent = 64.dp)
                     IosActionRow(
                         icon = Icons.Default.Link,
                         iconBg = Color(0xFF5856D6),
-                        title = "通过分享链接解析",
-                        subtitle = "粘贴 QQ 音乐歌单链接导入",
-                        enabled = !uiState.isFetchingSource && !runtimeState.isRunning,
-                        onClick = { showLinkDialog = true }
+                        title = if (uiState.isImportingShareLink) "正在解析分享链接..." else "通过分享链接解析",
+                        subtitle = "支持粘贴分享文案、歌单链接或纯数字 ID",
+                        enabled = !uiState.isImportingShareLink && !runtimeState.isRunning,
+                        isLoading = uiState.isImportingShareLink,
+                        onClick = {
+                            clipboardTip = null
+                            showLinkDialog = true
+                        }
                     )
                     IosDivider(startIndent = 64.dp)
                 } else {
+                    val isAppleBusy = uiState.isLoadingApplePlaylists || uiState.isFetchingApplePlaylist
                     IosActionRow(
                         icon = Icons.Default.QueueMusic,
                         iconBg = colors.accentRed,
-                        title = if (uiState.isFetchingSource) "正在读取 Apple 歌单..." else "选择 Apple Music 歌单 / 资料库",
+                        title = if (uiState.isFetchingApplePlaylist) "正在读取 Apple 歌单..." else "选择 Apple Music 歌单 / 资料库",
                         subtitle = "支持同步整个资料库或任一自建歌单",
-                        enabled = uiState.appleLoggedIn && !uiState.isFetchingSource && !runtimeState.isRunning,
-                        isLoading = uiState.isFetchingSource || uiState.isLoadingApplePlaylists,
+                        enabled = uiState.appleLoggedIn && !isAppleBusy && !runtimeState.isRunning,
+                        isLoading = isAppleBusy,
                         onClick = onOpenApplePlaylistPicker
                     )
                     IosDivider(startIndent = 64.dp)
@@ -329,9 +360,10 @@ fun DashboardScreen(
                 IosActionRow(
                     icon = Icons.Default.FileOpen,
                     iconBg = colors.systemOrange,
-                    title = "导入本地歌单文件",
+                    title = if (uiState.isImportingLocalFile) "正在导入本地文件..." else "导入本地歌单文件",
                     subtitle = "支持 JSON / CSV / TXT 文本兜底",
-                    enabled = !uiState.isFetchingSource && !runtimeState.isRunning,
+                    enabled = !uiState.isImportingLocalFile && !runtimeState.isRunning,
+                    isLoading = uiState.isImportingLocalFile,
                     onClick = onPickLocalFile
                 )
             }
@@ -422,6 +454,61 @@ fun DashboardScreen(
                             trackColor = colors.fillTertiary,
                             strokeCap = StrokeCap.Round
                         )
+                    }
+                }
+            }
+
+            // 未开启通知权限时的轻量非阻塞提示（不阻断迁移执行）
+            AnimatedVisibility(
+                visible = uiState.showNotificationPermissionHint,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                IosGlassCard(
+                    modifier = Modifier.padding(top = 12.dp),
+                    cornerRadius = 18.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.NotificationsOff,
+                            contentDescription = null,
+                            tint = colors.systemOrange,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "未开启通知权限，后台迁移进度将无法通过通知栏显示",
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = colors.labelPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onOpenNotificationSettings
+                        ) {
+                            Text(
+                                text = "去设置",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.systemBlue
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismissNotificationHint,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "关闭通知提示",
+                                tint = colors.labelSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -589,27 +676,101 @@ fun DashboardScreen(
     }
 
     if (showLinkDialog) {
+        val submitShareLink = {
+            showLinkDialog = false
+            onImportShareLink(shareLinkInput.trim())
+        }
         AlertDialog(
             onDismissRequest = { showLinkDialog = false },
             shape = RoundedCornerShape(24.dp),
             title = { Text("粘贴 QQ 音乐歌单链接", fontWeight = FontWeight.SemiBold) },
             text = {
-                OutlinedTextField(
-                    value = shareLinkInput,
-                    onValueChange = { shareLinkInput = it },
-                    placeholder = { Text("https://y.qq.com/n/ryqq/playlist/...") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = shareLinkInput,
+                        onValueChange = {
+                            shareLinkInput = it
+                            clipboardTip = null
+                        },
+                        placeholder = {
+                            Text(
+                                text = "支持粘贴完整分享文案、歌单链接或纯数字 ID",
+                                fontSize = 13.sp
+                            )
+                        },
+                        singleLine = false,
+                        maxLines = 4,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                if (shareLinkInput.isNotBlank()) submitShareLink()
+                            }
+                        ),
+                        trailingIcon = if (shareLinkInput.isNotEmpty()) {
+                            {
+                                IconButton(
+                                    onClick = {
+                                        shareLinkInput = ""
+                                        clipboardTip = null
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "清空输入",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        } else null,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val pasted = readClipboardText(context)
+                                if (!pasted.isNullOrBlank()) {
+                                    shareLinkInput = pasted
+                                    clipboardTip = null
+                                } else {
+                                    clipboardTip = "剪贴板暂无可用文本"
+                                }
+                            },
+                            shape = CircleShape
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ContentPaste,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("粘贴", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        }
+
+                        Text(
+                            text = clipboardTip ?: "自动识别文案内链接或纯数字 ID",
+                            fontSize = 11.sp,
+                            color = if (clipboardTip != null) colors.accentRed else colors.labelSecondary,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 10.dp)
+                        )
+                    }
+                }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        showLinkDialog = false
-                        onImportShareLink(shareLinkInput)
-                    }
-                ) {
+                TextButton(onClick = submitShareLink) {
                     Text("解析导入", color = colors.systemBlue, fontWeight = FontWeight.SemiBold)
                 }
             },
@@ -682,6 +843,13 @@ fun DashboardScreen(
             }
         )
     }
+}
+
+private fun readClipboardText(context: Context): String? {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    val clip = cm.primaryClip ?: return null
+    if (clip.itemCount <= 0) return null
+    return clip.getItemAt(0)?.coerceToText(context)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
 }
 
 @Composable

@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import com.tunebridge.app.MainActivity
 import com.tunebridge.app.R
 import com.tunebridge.app.TuneBridgeApplication
+import com.tunebridge.app.data.ErrorMessageMapper
 import com.tunebridge.app.data.apple.AppleAuthExpiredException
 import com.tunebridge.app.data.apple.AppleMusicApiClient
 import com.tunebridge.app.data.local.MigrationTrackEntity
@@ -235,7 +236,7 @@ class MigrationForegroundService : Service() {
                         matchedTitle = entity.matchedTitle,
                         matchedArtist = entity.matchedArtist,
                         candidatesJson = entity.candidatesJson,
-                        errorMessage = e.message ?: "网络或写入异常"
+                        errorMessage = ErrorMessageMapper.toUserMessage(e, "网络或写入异常")
                     )
                 }
 
@@ -266,12 +267,13 @@ class MigrationForegroundService : Service() {
                 statusMessage = "任务已暂停，可随时从断点继续"
             )
         } catch (e: Exception) {
+            val friendlyMsg = ErrorMessageMapper.toUserMessage(e, "网络或服务异常")
             _runtimeState.value = _runtimeState.value.copy(
                 isRunning = false,
-                statusMessage = "导入中断: ${e.message}",
-                lastError = e.message
+                statusMessage = "导入中断: $friendlyMsg",
+                lastError = friendlyMsg
             )
-            updateNotification("导入中断: ${e.message}", 0, 0)
+            updateNotification("导入中断: $friendlyMsg", 0, 0)
         } finally {
             stopForeground(STOP_FOREGROUND_DETACH)
             stopSelf()
@@ -418,7 +420,7 @@ class MigrationForegroundService : Service() {
                         matchedTitle = entity.matchedTitle,
                         matchedArtist = entity.matchedArtist,
                         candidatesJson = entity.candidatesJson,
-                        errorMessage = e.message ?: "网络或写入异常"
+                        errorMessage = ErrorMessageMapper.toUserMessage(e, "网络或写入异常")
                     )
                 }
 
@@ -445,12 +447,13 @@ class MigrationForegroundService : Service() {
                 statusMessage = "任务已暂停，可随时从断点继续"
             )
         } catch (e: Exception) {
+            val friendlyMsg = ErrorMessageMapper.toUserMessage(e, "网络或服务异常")
             _runtimeState.value = _runtimeState.value.copy(
                 isRunning = false,
-                statusMessage = "导入中断: ${e.message}",
-                lastError = e.message
+                statusMessage = "导入中断: $friendlyMsg",
+                lastError = friendlyMsg
             )
-            updateNotification("导入中断: ${e.message}", 0, 0)
+            updateNotification("导入中断: $friendlyMsg", 0, 0)
         } finally {
             stopForeground(STOP_FOREGROUND_DETACH)
             stopSelf()

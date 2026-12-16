@@ -2,9 +2,11 @@ package com.tunebridge.app.ui
 
 import android.app.Application
 import android.net.Uri
+import android.os.Bundle
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.tunebridge.app.TuneBridgeApplication
+import com.tunebridge.app.data.ErrorMessageMapper
 import com.tunebridge.app.data.apple.AppleMusicApiClient
 import com.tunebridge.app.data.local.MigrationTrackEntity
 import com.tunebridge.app.data.qq.PlaylistFileParser
@@ -24,10 +26,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -38,10 +41,14 @@ data class DashboardUiState(
     val appleLoggedIn: Boolean = false,
     val appleStorefront: String = "cn",
     val createPlaylist: Boolean = true,
-    val isFetchingSource: Boolean = false,
+    val isFetchingQqLiked: Boolean = false,
+    val isImportingShareLink: Boolean = false,
+    val isImportingLocalFile: Boolean = false,
     val isLoadingApplePlaylists: Boolean = false,
+    val isFetchingApplePlaylist: Boolean = false,
     val applePlaylists: List<ApplePlaylistSummary> = emptyList(),
     val showApplePlaylistPicker: Boolean = false,
+    val showNotificationPermissionHint: Boolean = false,
     val bannerMessage: String? = null
 )
 
@@ -65,19 +72,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val runtimeState: StateFlow<MigrationRuntimeState> = MigrationForegroundService.runtimeState
 
+    // 供配置变更（旋屏/深浅色切换）期间无损保留登录页 WebView 状态，退出登录页时清除
+    private val webViewStateCache = mutableMapOf<AuthPlatform, Bundle>()
+
     init {
-        refreshCredentialState()
+        viewModelScope.launch {
+            refreshCredentialStateInternal()
+        }
+    }
+
+    fun hasRequestedNotificationPermission(): Boolean {
+        return credentialStore.hasRequestedNotificationPermission()
+    }
+
+    fun markNotificationPermissionRequested() {
+        credentialStore.markNotificationPermissionRequested()
+    }
+
+    fun onNotificationPermissionChanged(granted: Boolean) {
+        if (granted) {
+            _uiState.update { it.copy(showNotificationPermissionHint = false) }
+        }
+    }
+
+    fun dismissNotificationPermissionHint() {
+        _uiState.update { it.copy(showNotificationPermissionHint = false) }
+    }
+
+    fun saveWebViewState(platform: AuthPlatform, state: Bundle) {
+        webViewStateCache[platform] = state
+    }
+
+    fun consumeWebViewState(platform: AuthPlatform): Bundle? {
+        return webViewStateCache.remove(platform)
+    }
+
+    fun clearWebViewState(platform: AuthPlatform) {
+        webViewStateCache.remove(platform)
     }
 
     fun refreshCredentialState() {
+        viewModelScope.launch {
+            refreshCredentialStateInternal()
+        }
+    }
+
+    private suspend fun refreshCredentialStateInternal() {
         val qq = credentialStore.getQqCredentials()
         val apple = credentialStore.getAppleCredentials()
-        _uiState.value = _uiState.value.copy(
-            qqLoggedIn = qq?.isValid == true,
-            qqUin = qq?.uin.orEmpty(),
-            appleLoggedIn = apple?.isValid == true,
-            appleStorefront = apple?.storefront ?: "cn"
-        )
+        _uiState.update {
+            it.copy(
+                qqLoggedIn = qq?.isValid == true,
+                qqUin = qq?.uin.orEmpty(),
+                appleLoggedIn = apple?.isValid == true,
+                appleStorefront = apple?.storefront ?: "cn"
+            )
+        }
     }
 
     fun setDirection(direction: MigrationDirection) {
@@ -85,91 +135,105 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             setBanner("请先暂停当前正在运行的迁移任务，再切换迁移方向")
             return
         }
-        _uiState.value = _uiState.value.copy(
-            direction = direction,
-            bannerMessage = null
-        )
+        _uiState.update {
+            it.copy(
+                direction = direction,
+                bannerMessage = null
+            )
+        }
     }
 
     fun onQqCredentialsCaptured(credentials: QqCredentials) {
-        credentialStore.saveQqCredentials(credentials)
-        refreshCredentialState()
-        setBanner("QQ 音乐登录成功 (${credentials.uin})")
+        viewModelScope.launch {
+            credentialStore.saveQqCredentials(credentials)
+            refreshCredentialStateInternal()
+            setBanner("QQ 音乐登录成功 (${credentials.uin})")
+        }
     }
 
     fun onAppleCredentialsCaptured(credentials: AppleCredentials) {
-        credentialStore.saveAppleCredentials(credentials)
-        refreshCredentialState()
-        setBanner("Apple Music 登录成功！已自动获取网页端授权凭证")
+        viewModelScope.launch {
+            credentialStore.saveAppleCredentials(credentials)
+            refreshCredentialStateInternal()
+            setBanner("Apple Music 登录成功！已自动获取网页端授权凭证")
+        }
     }
 
     fun setCreatePlaylist(enabled: Boolean) {
-        _uiState.value = _uiState.value.copy(createPlaylist = enabled)
+        _uiState.update { it.copy(createPlaylist = enabled) }
     }
 
     fun fetchQqLikedSongs() {
-        val creds = credentialStore.getQqCredentials()
-        if (creds == null || !creds.isValid) {
-            setBanner("请先登录 QQ 音乐")
-            return
-        }
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isFetchingSource = true, bannerMessage = null)
+            val creds = credentialStore.getQqCredentials()
+            if (creds == null || !creds.isValid) {
+                setBanner("请先登录 QQ 音乐")
+                return@launch
+            }
+            _uiState.update { it.copy(isFetchingQqLiked = true, bannerMessage = null) }
             val result = qqClient.fetchLikedPlaylist(creds)
             result.onSuccess { list ->
                 saveSourceTracks(list, MigrationDirection.QQ_TO_APPLE)
                 setBanner("成功加载 QQ 音乐「我喜欢」共 ${list.size} 首歌曲")
             }.onFailure { err ->
-                setBanner("拉取失败: ${err.message}")
+                setBanner("拉取失败：${ErrorMessageMapper.toUserMessage(err)}")
             }
-            _uiState.value = _uiState.value.copy(isFetchingSource = false)
+            _uiState.update { it.copy(isFetchingQqLiked = false) }
         }
     }
 
     fun openApplePlaylistPicker() {
-        val creds = credentialStore.getAppleCredentials()
-        if (creds == null || !creds.isValid) {
-            setBanner("请先登录 Apple Music 账号")
-            return
-        }
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(
-                isLoadingApplePlaylists = true,
-                showApplePlaylistPicker = true,
-                bannerMessage = null
-            )
+            val creds = credentialStore.getAppleCredentials()
+            if (creds == null || !creds.isValid) {
+                setBanner("请先登录 Apple Music 账号")
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    isLoadingApplePlaylists = true,
+                    showApplePlaylistPicker = true,
+                    bannerMessage = null
+                )
+            }
             val result = appleClient.fetchLibraryPlaylists(creds)
             result.onSuccess { playlists ->
-                _uiState.value = _uiState.value.copy(
-                    applePlaylists = playlists,
-                    isLoadingApplePlaylists = false
-                )
+                _uiState.update {
+                    it.copy(
+                        applePlaylists = playlists,
+                        isLoadingApplePlaylists = false
+                    )
+                }
             }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(
-                    isLoadingApplePlaylists = false,
-                    showApplePlaylistPicker = false
-                )
-                setBanner("获取 Apple Music 歌单列表失败: ${err.message}")
+                _uiState.update {
+                    it.copy(
+                        isLoadingApplePlaylists = false,
+                        showApplePlaylistPicker = false
+                    )
+                }
+                setBanner("获取 Apple Music 歌单列表失败：${ErrorMessageMapper.toUserMessage(err)}")
             }
         }
     }
 
     fun dismissApplePlaylistPicker() {
-        _uiState.value = _uiState.value.copy(showApplePlaylistPicker = false)
+        _uiState.update { it.copy(showApplePlaylistPicker = false) }
     }
 
     fun fetchApplePlaylistSongs(playlist: ApplePlaylistSummary) {
-        val creds = credentialStore.getAppleCredentials()
-        if (creds == null || !creds.isValid) {
-            setBanner("请先登录 Apple Music 账号")
-            return
-        }
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(
-                showApplePlaylistPicker = false,
-                isFetchingSource = true,
-                bannerMessage = null
-            )
+            val creds = credentialStore.getAppleCredentials()
+            if (creds == null || !creds.isValid) {
+                setBanner("请先登录 Apple Music 账号")
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    showApplePlaylistPicker = false,
+                    isFetchingApplePlaylist = true,
+                    bannerMessage = null
+                )
+            }
             val result = appleClient.fetchPlaylistSongs(creds, playlist.id)
             result.onSuccess { list ->
                 if (list.isEmpty()) {
@@ -179,35 +243,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     setBanner("已加载 Apple Music「${playlist.name}」共 ${list.size} 首歌曲")
                 }
             }.onFailure { err ->
-                setBanner("读取 Apple Music 歌单失败: ${err.message}")
+                setBanner("读取 Apple Music 歌单失败：${ErrorMessageMapper.toUserMessage(err)}")
             }
-            _uiState.value = _uiState.value.copy(isFetchingSource = false)
+            _uiState.update { it.copy(isFetchingApplePlaylist = false) }
         }
     }
 
     fun importFromShareLink(url: String) {
         if (url.isBlank()) {
-            setBanner("请输入歌单分享链接")
+            setBanner("请输入歌单分享链接或纯数字歌单 ID")
             return
         }
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isFetchingSource = true, bannerMessage = null)
+            _uiState.update { it.copy(isImportingShareLink = true, bannerMessage = null) }
             val cookie = credentialStore.getQqCredentials()?.cookieHeader.orEmpty()
             val result = qqClient.fetchFromShareUrl(url, cookie)
             result.onSuccess { list ->
                 saveSourceTracks(list, MigrationDirection.QQ_TO_APPLE)
                 setBanner("通过分享链接加载了 ${list.size} 首歌曲")
             }.onFailure { err ->
-                setBanner("链接解析失败: ${err.message}")
+                setBanner("链接解析失败：${ErrorMessageMapper.toUserMessage(err)}")
             }
-            _uiState.value = _uiState.value.copy(isFetchingSource = false)
+            _uiState.update { it.copy(isImportingShareLink = false) }
         }
     }
 
     fun importFromFileUri(uri: Uri, fileName: String) {
         val activeDir = _uiState.value.direction
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isFetchingSource = true, bannerMessage = null)
+            _uiState.update { it.copy(isImportingLocalFile = true, bannerMessage = null) }
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val content = app.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
@@ -224,9 +288,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     setBanner("从本地文件导入了 ${list.size} 首歌曲")
                 }
             }.onFailure { err ->
-                setBanner("文件解析失败: ${err.message}")
+                setBanner("文件解析失败：${ErrorMessageMapper.toUserMessage(err)}")
             }
-            _uiState.value = _uiState.value.copy(isFetchingSource = false)
+            _uiState.update { it.copy(isImportingLocalFile = false) }
         }
     }
 
@@ -236,26 +300,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun startMigration() {
+    fun startMigration(hasNotificationPermission: Boolean) {
         val dir = _uiState.value.direction
-        if (dir == MigrationDirection.QQ_TO_APPLE) {
-            val apple = credentialStore.getAppleCredentials()
-            if (apple == null || !apple.isValid) {
-                setBanner("请先登录 Apple Music 账号")
-                return
+        val createPlaylist = _uiState.value.createPlaylist
+        viewModelScope.launch {
+            if (!hasNotificationPermission) {
+                _uiState.update { it.copy(showNotificationPermissionHint = true) }
             }
-        } else {
-            val qq = credentialStore.getQqCredentials()
-            if (qq == null || !qq.isValid) {
-                setBanner("请先登录 QQ 音乐账号")
-                return
+            if (dir == MigrationDirection.QQ_TO_APPLE) {
+                val apple = credentialStore.getAppleCredentials()
+                if (apple == null || !apple.isValid) {
+                    setBanner("请先登录 Apple Music 账号")
+                    return@launch
+                }
+            } else {
+                val qq = credentialStore.getQqCredentials()
+                if (qq == null || !qq.isValid) {
+                    setBanner("请先登录 QQ 音乐账号")
+                    return@launch
+                }
             }
+            if (tracks.value.isEmpty()) {
+                setBanner("歌单列表为空，请先加载源歌单或导入本地文件")
+                return@launch
+            }
+            // 未开启通知权限时仅展示非阻塞提示，不阻断迁移启动
+            MigrationForegroundService.start(app, dir, createPlaylist)
         }
-        if (tracks.value.isEmpty()) {
-            setBanner("歌单列表为空，请先加载源歌单或导入本地文件")
-            return
-        }
-        MigrationForegroundService.start(app, dir, _uiState.value.createPlaylist)
     }
 
     fun stopMigration() {
@@ -316,15 +387,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 setBanner("已手动确认并导入: ${candidate.title}")
             }.onFailure { err ->
-                setBanner("手动导入失败: ${err.message}")
+                setBanner("手动导入失败：${ErrorMessageMapper.toUserMessage(err)}")
             }
         }
     }
 
     fun clearAllCredentials() {
-        credentialStore.clearAll()
-        refreshCredentialState()
-        setBanner("已清除本地保存的所有登录态与凭证")
+        viewModelScope.launch {
+            credentialStore.clearAll()
+            refreshCredentialStateInternal()
+            setBanner("已清除本地保存的所有登录态与凭证")
+        }
     }
 
     fun clearTrackRecords() {
@@ -358,6 +431,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setBanner(msg: String?) {
-        _uiState.value = _uiState.value.copy(bannerMessage = msg)
+        _uiState.update { it.copy(bannerMessage = msg) }
     }
 }

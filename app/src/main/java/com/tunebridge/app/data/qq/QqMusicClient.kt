@@ -60,16 +60,20 @@ class QqMusicClient(
         }
 
     /**
-     * 通过分享链接解析公开歌单
+     * 通过分享链接、混合分享文案或纯数字歌单 ID 解析公开歌单
      */
     suspend fun fetchFromShareUrl(
         shareUrl: String,
         cookieHeader: String = ""
     ): Result<List<SourceTrack>> = withContext(Dispatchers.IO) {
         runCatching {
-            val resolvedUrl = resolveRedirectUrl(shareUrl.trim())
-            val dissId = extractDissId(resolvedUrl)
-                ?: error("未能从链接中识别歌单 ID，请确认链接包含 playlist/数字 或 id=数字")
+            val normalizedUrl = preprocessShareInput(shareUrl)
+            // 已直接包含歌单 ID 时跳过多余页面跳转；短链再跟随重定向获取最终 URL
+            val directDissId = extractDissId(normalizedUrl)
+            val dissId = directDissId ?: run {
+                val resolvedUrl = resolveRedirectUrl(normalizedUrl)
+                extractDissId(resolvedUrl)
+            } ?: error("未能从链接中识别歌单 ID，请确认输入了有效的 QQ 音乐歌单链接或纯数字歌单 ID")
             fetchPlaylistByDissId(
                 dissId = dissId,
                 cookieHeader = cookieHeader,
@@ -457,12 +461,43 @@ class QqMusicClient(
         }
     }
 
+    /**
+     * 预处理用户粘贴的分享输入：
+     * 1. 若去除首尾空白后为纯数字歌单 ID（至少 5 位），自动构造标准 QQ 音乐歌单链接
+     * 2. 若包含中文分享文案等混合内容，提取其中的首个 http/https URL
+     * 3. 兼容用户手动输入省略协议头的 y.qq.com / c6.y.qq.com 链接
+     */
+    internal fun preprocessShareInput(rawInput: String): String {
+        val trimmed = rawInput.trim()
+        require(trimmed.isNotBlank()) { "请输入 QQ 音乐歌单分享链接或纯数字歌单 ID" }
+
+        if (PURE_NUMERIC_ID_REGEX.matches(trimmed)) {
+            return "https://y.qq.com/n/ryqq/playlist/$trimmed"
+        }
+
+        val httpMatch = FIRST_HTTP_URL_REGEX.find(trimmed)
+        if (httpMatch != null) {
+            return stripTrailingUrlPunctuation(httpMatch.value)
+        }
+
+        val bareQqMatch = BARE_QQ_URL_REGEX.find(trimmed)
+        if (bareQqMatch != null) {
+            return "https://${stripTrailingUrlPunctuation(bareQqMatch.value)}"
+        }
+
+        error("未识别到有效的歌单链接或纯数字歌单 ID，请粘贴完整分享链接后重试")
+    }
+
+    private fun stripTrailingUrlPunctuation(url: String): String {
+        return url.trimEnd('.', ',', ';', ')', ']', '}', '\'', '"', '>', '!', '。', '，', '；', '）', '】', '》')
+    }
+
     internal fun extractDissId(url: String): String? {
         val patterns = listOf(
             Regex("""playlist/(\d+)"""),
             Regex("""[?&]id=(\d+)"""),
             Regex("""[?&]disstid=(\d+)"""),
-            Regex("""^(\d{6,})$""")
+            Regex("""^(\d{5,})$""")
         )
         for (p in patterns) {
             val match = p.find(url)
@@ -508,6 +543,9 @@ class QqMusicClient(
     companion object {
         const val LIKED_DIR_ID = 201
         const val DEFAULT_IMPORT_PLAYLIST_NAME = "Apple Music 导入"
+        private val PURE_NUMERIC_ID_REGEX = Regex("""^\d{5,}$""")
+        private val FIRST_HTTP_URL_REGEX = Regex("""https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+""")
+        private val BARE_QQ_URL_REGEX = Regex("""(?:[A-Za-z0-9-]+\.)?y\.qq\.com/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+""")
         private const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
     }
