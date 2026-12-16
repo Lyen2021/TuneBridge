@@ -115,21 +115,33 @@ private fun TuneBridgeRoot(
         }
     }
 
-    // 类 iOS 左右推入/推出平滑转场动画
+    // 类 iOS 左右推入/推出平滑转场动画；进入含 WebView 的授权页时禁用 alpha 混合防止部分机型渲染白屏
     AnimatedContent(
         targetState = currentScreen,
         transitionSpec = {
+            val involvesWebView = targetState is Screen.Auth || initialState is Screen.Auth
             val isPush = targetState != Screen.Dashboard
             val spec = tween<androidx.compose.ui.unit.IntOffset>(
-                durationMillis = 280,
+                durationMillis = 260,
                 easing = FastOutSlowInEasing
             )
-            if (isPush) {
-                (slideInHorizontally(animationSpec = spec) { it } + fadeIn(tween(220)))
-                    .togetherWith(slideOutHorizontally(animationSpec = spec) { -it / 3 } + fadeOut(tween(200)))
-            } else {
-                (slideInHorizontally(animationSpec = spec) { -it / 3 } + fadeIn(tween(220)))
-                    .togetherWith(slideOutHorizontally(animationSpec = spec) { it } + fadeOut(tween(200)))
+            when {
+                involvesWebView && isPush -> {
+                    slideInHorizontally(animationSpec = spec) { it }
+                        .togetherWith(slideOutHorizontally(animationSpec = spec) { -it / 3 })
+                }
+                involvesWebView -> {
+                    slideInHorizontally(animationSpec = spec) { -it / 3 }
+                        .togetherWith(slideOutHorizontally(animationSpec = spec) { it })
+                }
+                isPush -> {
+                    (slideInHorizontally(animationSpec = spec) { it } + fadeIn(tween(220)))
+                        .togetherWith(slideOutHorizontally(animationSpec = spec) { -it / 3 } + fadeOut(tween(200)))
+                }
+                else -> {
+                    (slideInHorizontally(animationSpec = spec) { -it / 3 } + fadeIn(tween(220)))
+                        .togetherWith(slideOutHorizontally(animationSpec = spec) { it } + fadeOut(tween(200)))
+                }
             }
         },
         label = "iosNavigationTransition"
