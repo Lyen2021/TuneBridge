@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">TuneBridge 歌单迁移</string>
+    <string name="notification_channel_name">歌单后台迁移</string>
+    <string name="notification_channel_desc">显示 QQ 音乐到 Apple Music 的实时迁移进度</string>
+</resources>

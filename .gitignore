@@ -1,0 +1,23 @@
+# Gradle / Android build outputs
+.gradle/
+build/
+app/build/
+*/build/
+
+# Local config (contains local SDK path)
+local.properties
+
+# IDE
+.idea/
+*.iml
+
+# Generated / OS files
+*.apk
+*.aab
+.DS_Store
+Thumbs.db
+
+# Signing keys - never commit
+*.jks
+*.keystore
+keystore.properties
