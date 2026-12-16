@@ -1,5 +1,7 @@
 # Gradle / Android build outputs
 .gradle/
+.kotlin/
+.cxx/
 build/
 app/build/
 */build/
@@ -17,7 +19,10 @@ local.properties
 .DS_Store
 Thumbs.db
 
-# Signing keys - never commit
+# Signing keys & local secrets - never commit
 *.jks
 *.keystore
+*.p12
+*.pem
 keystore.properties
+.env
